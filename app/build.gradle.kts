@@ -35,7 +35,7 @@ android {
         versionName = versionProps.getProperty("VERSION_NAME") ?: "0.1"
         buildConfigField("String", "OPENAI_API_KEY", quoted(if (embedKey) secrets.getProperty("OPENAI_API_KEY") ?: "" else ""))
         buildConfigField("String", "OPENAI_BASE_URL", quoted(secrets.getProperty("OPENAI_BASE_URL") ?: "https://api.openai.com/v1"))
-        buildConfigField("String", "UPDATE_REPO", quoted("ttxs66666/quanwen"))
+        buildConfigField("String", "UPDATE_REPO", quoted("quanwen-app/quanwen-android"))
     }
 
     signingConfigs {

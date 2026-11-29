@@ -50,7 +50,7 @@
 
 ### 安装
 
-1. 到 [Releases](https://github.com/ttxs66666/quanwen/releases) 下载最新的 `quanwen-v*.apk`，在平板上安装。需要 Android 11 及以上。
+1. 到 [Releases](https://github.com/quanwen-app/quanwen-android/releases) 下载最新的 `quanwen-v*.apk`，在平板上安装。需要 Android 11 及以上。
 2. 打开「圈问」，开启悬浮条，两种方式任选一种：
    - **悬浮窗（推荐）**：点「开启悬浮窗」，允许「显示在其他应用上层」。第一次点「圈」时系统会问一次录屏授权，之后直接截屏；手机重启或录屏被停止后再问一次。不用开无障碍。
    - **无障碍**：点「打开无障碍设置」，把「圈问悬浮条」打开。如果开关是灰的，先点「应用信息」，在右上角菜单里选「允许受限设置」。有些手机清理后台时会把无障碍关掉，这种手机用悬浮窗方式更省事。
@@ -131,7 +131,7 @@ The point: you ask the questions and do the reasoning; the AI only nudges you wh
 
 ### Install
 
-1. Download the latest `quanwen-v*.apk` from [Releases](https://github.com/ttxs66666/quanwen/releases) and install it on your tablet. Android 11 or later is required.
+1. Download the latest `quanwen-v*.apk` from [Releases](https://github.com/quanwen-app/quanwen-android/releases) and install it on your tablet. Android 11 or later is required.
 2. Open Quanwen and turn on the float bar in either of two ways:
    - **Overlay (recommended)**: tap "Turn on overlay" and allow "Display over other apps". The first time you tap the circle button the system asks once for screen-capture permission; after that screenshots work directly, and it asks again after a restart or if capture was stopped. No accessibility needed.
    - **Accessibility**: tap "Accessibility settings" and turn on "Quanwen float bar". If the switch is greyed out, open App info and choose "Allow restricted settings" from the top-right menu. Some phones turn accessibility off when they clean up background apps; on those, overlay mode is easier.

@@ -114,7 +114,7 @@ object Engine {
      * 笔记本里写了一个问号：page 是整页（宽 [ImageUtil.PAGE_MAX]），region 是问题那一块在 page 上的范围（像素），
      * prevPage 是问题靠近页顶时附上的上一页，layout 告诉 AI 每行大约能写几个字。回答的正文会被写到纸上。
      */
-    fun askWrite(page: Bitmap, region: RectF, prevPage: Bitmap?, book: String, layout: String): Qa {
+    fun askWrite(page: Bitmap, region: RectF, prevPage: Bitmap?, book: String, layout: String, nav: String = ""): Qa {
         val qa = store.create("", prefs.lang)
         qa.origin = Qa.ORIGIN_WRITE
         qa.book = book
@@ -133,7 +133,7 @@ object Engine {
                     ImageUtil.jpeg(s).also { if (s !== p) s.recycle(); p.recycle() }
                 }
                 store.saveImages(qa, pj, cj, prev, null)
-                qa.firstText = Prompts.writeFirstText(qa.lang, qa.book, history, prev != null, layout)
+                qa.firstText = Prompts.writeFirstText(qa.lang, qa.book, history, prev != null, layout, nav)
                 send(qa, turn, Prompts.writeSystem(qa.lang), firstMessage(qa, pj, cj, prev, null), emptyList())
             } catch (e: Exception) {
                 main.post { fail(qa, turn, e.toString()) }
@@ -142,10 +142,44 @@ object Engine {
         return qa
     }
 
+    /**
+     * 「一同书写」里 AI 要求翻页：把那一页发过去，接着这道题的对话，它看了再答。
+     * page 用完回收；null = 那个方向没有页可翻了（或已经翻够了），也告诉它，让它直接答。
+     * 返回新一轮在 qa.turns 里的位置，发不出去返回 -1。
+     */
+    fun lookWrite(qa: Qa, page: Bitmap?, prev: Boolean, pageNo: Int, canMore: Boolean, canPrev: Boolean, canNext: Boolean, layout: String): Int {
+        // 第一轮可能只是翻页请求、还没有回答，所以不看 canFollow：第一轮收完了就行
+        if (qa.busy || qa.turns.firstOrNull()?.state != Turn.STATE_DONE) { page?.recycle(); return -1 }
+        val text = Prompts.writeLook(qa.lang, prev, pageNo, page != null, canMore, canPrev, canNext, layout)
+        val prior = qa.turns.toList()
+        val turn = Turn(Turn.KIND_LOOK, prompt = text, page = if (page != null) pageNo else 0)
+        qa.turns.add(turn)
+        val index = qa.turns.lastIndex
+        notify(qa, false)
+        io.execute {
+            try {
+                val parts = mutableListOf(AiPart.text(text))
+                if (page != null) {
+                    val s = ImageUtil.scaleToMax(page, ImageUtil.PAGE_MAX)
+                    val jpg = ImageUtil.jpeg(s)
+                    if (s !== page) s.recycle()
+                    page.recycle()
+                    // 存下来：换了别家接口、要把对话重发时还用得上
+                    turn.images = listOf(store.saveAskImage(qa, jpg))
+                    parts.add(AiPart.image(jpg))
+                }
+                send(qa, turn, Prompts.writeSystem(qa.lang), AiMsg.user(parts), prior)
+            } catch (e: Exception) {
+                main.post { fail(qa, turn, e.toString()) }
+            }
+        }
+        return index
+    }
+
     /** 他在纸上回答了 AI 的询问（以句号结尾）：接着这道题的对话发过去，AI 重新回答。返回是否发出去了。 */
-    fun clarifyWrite(qa: Qa, page: Bitmap, region: RectF, layout: String): Boolean {
+    fun clarifyWrite(qa: Qa, page: Bitmap, region: RectF, layout: String, nav: String = ""): Boolean {
         if (qa.busy || !qa.canFollow) return false
-        val text = Prompts.writeClarify(qa.lang, layout)
+        val text = Prompts.writeClarify(qa.lang, layout, nav)
         val prior = qa.turns.toList()
         val turn = Turn(Turn.KIND_ASK, prompt = text)
         qa.turns.add(turn)
@@ -288,7 +322,19 @@ object Engine {
 
     private fun applyRaw(qa: Qa, turn: Turn, raw: String, finished: Boolean) {
         turn.raw = raw
-        if (turn.kind == Turn.KIND_FIRST) {
+        if (qa.origin == Qa.ORIGIN_WRITE) {
+            // 「一同书写」：AI 要求翻页时回复的正文只有「【看上一页】」这样一行，不是回答，不显示
+            val look = PageLook.parse(raw, finished)
+            if (look != PageLook.NONE) {
+                turn.look = when (look) { PageLook.PREV -> Turn.LOOK_PREV; PageLook.NEXT -> Turn.LOOK_NEXT; else -> "" }
+                turn.text = ""
+                QaStore.parseFirst(raw, finished).second.let { if (it.isNotEmpty()) qa.title = it }   // 前面也可能写了题目行
+                if (!finished) notify(qa, false)
+                return
+            }
+            turn.look = ""
+        }
+        if (turn.kind == Turn.KIND_FIRST || turn.kind == Turn.KIND_LOOK) {   // 翻页以后的回答就是第一次回答
             val (type, title, body) = QaStore.parseFirst(raw, finished)
             if (type.isNotEmpty()) qa.type = type
             if (title.isNotEmpty()) qa.title = title

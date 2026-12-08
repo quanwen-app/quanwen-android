@@ -264,4 +264,14 @@
     <string name="test_err_money">Out of credit: %1$s</string>
     <string name="test_err">Connection failed: %1$s</string>
     <string name="voice_need_openai">Voice transcription needs an OpenAI key. You\'re using another service: add an OpenAI key under AI service as well, or ask with the pad or by typing.</string>
+    <!-- Write together: waiting for the AI, turning pages (version 20) -->
+    <string name="write_thinking">AI is thinking…</string>
+    <string name="write_looking_prev">AI is looking at the previous page…</string>
+    <string name="write_looking_next">AI is looking at the next page…</string>
+    <string name="label_look">Looked at page %1$s</string>
+    <string name="label_look_none">No other page to look at</string>
+    <string name="write_look_failed">could not send the page</string>
+    <string name="label_look_pending">The AI wanted to look at another page, but the notebook was closed before it answered</string>
+    <string name="list_sep">, </string>
+    <string name="write_look_too_many">the AI kept asking to turn pages, so it was stopped</string>
 </resources>

@@ -144,30 +144,83 @@ How to rewrite:
     else
         "排版：你的第一行接在他的问号后面，这一行大约还能写 $firstChars 个字；往下每行大约 $lineChars 个字。"
 
-    fun writeFirstText(lang: String, book: String, history: String, hasPrev: Boolean, layout: String): String {
+    fun writeFirstText(lang: String, book: String, history: String, hasPrev: Boolean, layout: String, nav: String = ""): String {
         val sb = StringBuilder()
         if (lang == "en") {
             if (book.isNotBlank()) sb.append("This notebook is called \"").append(book).append("\"; that is the context, not a topic you must bring up.\n")
             if (history.isNotBlank()) sb.append("Earlier in this study session (oldest first):\n").append(history).append("\n")
             sb.append("Image 1 is the whole page; image 2 is a zoomed view of the question in the orange box")
             sb.append(if (hasPrev) "; image 3 is the previous page.\n" else ".\n")
+            if (nav.isNotBlank()) sb.append(nav).append("\n")
             sb.append(layout).append("\n")
-            sb.append("This is a new question: start with the Topic line and the separator.")
+            sb.append("This is a new question: when you answer, start with the Topic line and the separator; to turn a page, write only the page line.")
         } else {
             if (book.isNotBlank()) sb.append("这本笔记本叫「").append(book).append("」，这是背景，不是必须提起的话题。\n")
             if (history.isNotBlank()) sb.append("本次学习前面的问答（从早到晚）：\n").append(history).append("\n")
             sb.append("第一张是整页，第二张是橙色框里问题的放大图")
             sb.append(if (hasPrev) "；第三张是上一页。\n" else "。\n")
+            if (nav.isNotBlank()) sb.append(nav).append("\n")
             sb.append(layout).append("\n")
-            sb.append("这是一个新问题，先写题目行和分隔线。")
+            sb.append("这是一个新问题：回答时先写题目行和分隔线；要翻页就只写翻页那一行。")
         }
         return sb.toString()
     }
 
-    fun writeClarify(lang: String, layout: String) = if (lang == "en")
-        "They answered your question on the page (in the orange box, ending with a full stop; image 2 is a zoomed view) to say what they mean. Your question has disappeared from the page. Now answer their original question, still written like notes; if it is still unclear you may ask once more (starting with \"Ask:\").\n$layout\nOutput only what goes on the page, without the Topic line or the separator."
-    else
-        "他在纸上写了回答（橙色框里，以句号结尾；第二张是放大图），说明他想问什么。你之前写的询问已经从纸上消失了。现在回答他原来的问题，照样按笔记的写法；如果还是不明确，可以再问一次（以「询问：」开头）。\n$layout\n只输出写在纸上的内容，不写题目行和分隔线。"
+    /**
+     * 告诉 AI 这是第几页、能往哪翻。canPrev / canNext：往前、往后还有写过东西的页可以看（上一页已经附上时，canPrev 指再往前一页）。
+     */
+    fun writeNav(lang: String, pageNo: Int, prevAttached: Boolean, canPrev: Boolean, canNext: Boolean): String =
+        if (lang == "en") "This is page $pageNo of the notebook. " + navDirs(lang, prevAttached, canPrev, canNext)
+        else "这是笔记本的第 $pageNo 页。" + navDirs(lang, prevAttached, canPrev, canNext)
+
+    /** 还能往哪翻的那一句。further：上一页已经看过了，再要「上一页」就是再往前一页。 */
+    private fun navDirs(lang: String, further: Boolean, canPrev: Boolean, canNext: Boolean): String = if (lang == "en") {
+        val back = if (further) "look further back (still written [look: previous page])" else "look at the previous page"
+        when {
+            canPrev && canNext -> "If needed you can $back or look at the next page."
+            canPrev -> "If needed you can $back; there is no written page after this one."
+            canNext -> "If needed you can look at the next page; there is no written page before this one."
+            else -> "There are no other written pages to look at."
+        }
+    } else {
+        val back = if (further) "再往前看一页（还是写【看上一页】）" else "看上一页"
+        when {
+            canPrev && canNext -> "需要的话可以$back，也可以看下一页。"
+            canPrev -> "需要的话可以$back；后面没有写过的页。"
+            canNext -> "需要的话可以看下一页；前面没有写过的页。"
+            else -> "前后都没有别的写过的页可以看。"
+        }
+    }
+
+    /**
+     * AI 要求翻页以后发给它的话。page=true：附上了那一页（第 pageNo 页）；page=false：那个方向没有写过的页了，或者已经翻满了。
+     * canMore=false：不能再翻了。canPrev / canNext：还能再往哪翻。
+     */
+    fun writeLook(lang: String, prev: Boolean, pageNo: Int, page: Boolean, canMore: Boolean, canPrev: Boolean, canNext: Boolean, layout: String): String {
+        val more = canMore && (canPrev || canNext)
+        return if (lang == "en") {
+            val head = if (page) "This is the ${if (prev) "previous" else "next"} page (page $pageNo). "
+                else "There is no written ${if (prev) "previous" else "next"} page to look at. "
+            val rest = if (more) navDirs(lang, true, canPrev, canNext).replaceFirst("If needed", "If something you need is still missing,") +
+                " Otherwise answer their original question as originally instructed (a first answer starts with the Topic line and the separator)."
+            else "You cannot look at any more pages. Answer their original question from what you have seen (a first answer starts with the Topic line and the separator); if you really cannot tell what they want, ask them with \"Ask:\"."
+            "$head$rest\n$layout"
+        } else {
+            val head = if (page) "这是${if (prev) "上" else "下"}一页（第 $pageNo 页）。" else "${if (prev) "前面" else "后面"}没有写过的页可以看了。"
+            val rest = if (more) navDirs(lang, true, canPrev, canNext).replaceFirst("需要的话", "还缺必需的信息的话") +
+                "不缺就回答他原来的问题，照原来的要求写（第一次回答先写题目行和分隔线）。"
+            else "不能再翻页了。就根据已经看到的内容回答他原来的问题（第一次回答先写题目行和分隔线）；实在看不出他想问什么，就用「询问：」问他。"
+            "$head$rest\n$layout"
+        }
+    }
+
+    fun writeClarify(lang: String, layout: String, nav: String = ""): String {
+        val navLine = if (nav.isBlank()) "" else "$nav\n"
+        return if (lang == "en")
+            "They answered your question on the page (in the orange box, ending with a full stop; image 2 is a zoomed view) to say what they mean. Your question has disappeared from the page. Now answer their original question, still written like notes; if it is still unclear you may ask once more (starting with \"Ask:\").\n$navLine$layout\nOutput only what goes on the page, without the Topic line or the separator."
+        else
+            "他在纸上写了回答（橙色框里，以句号结尾；第二张是放大图），说明他想问什么。你之前写的询问已经从纸上消失了。现在回答他原来的问题，照样按笔记的写法；如果还是不明确，可以再问一次（以「询问：」开头）。\n$navLine$layout\n只输出写在纸上的内容，不写题目行和分隔线。"
+    }
 
     private val WRITE_SYSTEM_ZH = """
 你是一个学习伴侣，和他在同一页笔记上一起写。他用手写记笔记，写下一个问号就是在问你；你的回答会用字直接写在纸上，接在他的问题后面，成为这页笔记的一部分。
@@ -188,9 +241,11 @@ How to rewrite:
 - 句子短。第一行接在他的问号后面，那一行剩下的位置不多，第一句要短；放不下的会自动换行，你不用自己断行。
 - 用他问题的语言回答。
 
-他的问题不明确、看不出想问什么时，不要猜。单独一行写一句简短的询问，以「询问：」开头，比如「询问：你是想问这道题怎么解，还是想检查你的答案？」。这句话在他回答以后会消失。他会在纸上写下回答，以句号（。）结尾，然后你会再收到一次。
+翻页：你看到的是他正在写的这一页，有时还附上了上一页。绝大多数问题看这些就能答，那就直接答。只有当答这个问题必需的信息不在你看到的内容里（比如他问的那道题、那张图或那个式子不在这一页上），才翻页：整条回复只写一行「【看上一页】」或「【看下一页】」，不写题目行和分隔线，别的什么都不写，App 会把那一页发给你，你看了再答。缺的东西可能就写在前后页上时，先翻页看看，不要急着问他。翻页要让他多等一会儿，所以要保守：能答就别翻，不要为了确认、为了更稳妥而翻；只往消息里说能翻的方向翻；一次翻一页，还缺的话可以接着翻，最多翻三次。
 
-第一次回答一个问题时，严格按这个格式输出：
+他的问题不明确、看不出想问什么，翻页也找不到（或者没有页可翻）时，不要猜。单独一行写一句简短的询问，以「询问：」开头，比如「询问：你是想问这道题怎么解，还是想检查你的答案？」。这句话在他回答以后会消失。他会在纸上写下回答，以句号（。）结尾，然后你会再收到一次。
+
+第一次回答一个问题时（翻页请求除外），严格按这个格式输出：
 题目：用一句话转写他的问题，不超过 20 字，纯文字
 ---
 写在纸上的内容
@@ -217,9 +272,11 @@ How to write (these are notes on paper, not chat):
 - Keep sentences short. Your first line continues after their question mark with little room left, so make the first sentence short; text that does not fit wraps automatically, so do not break lines yourself.
 - Answer in the language of their question.
 
-If the question is unclear and you cannot tell what they want, do not guess. Write one short question on its own line, starting with "Ask:", for example "Ask: do you want the solution, or should I check your answer?". It disappears once they answer. They will write their answer on the page, ending with a full stop (。), and you will be called again.
+Turning pages: you see the page they are writing on, sometimes with the previous page attached. Most questions can be answered from that, so just answer. Only when information you need is not in what you can see (for example the problem, picture or formula they ask about is not on this page) may you turn a page: make your whole reply the single line "[look: previous page]" or "[look: next page]", without the Topic line or the separator and nothing else; the app sends you that page and you answer after seeing it. When what is missing may well be written on a nearby page, turn first instead of asking them. Turning a page makes them wait longer, so be conservative: if you can answer, do not turn, and never turn just to double-check; only turn in a direction the message says is available; one page at a time, turning again if something is still missing, at most three times.
 
-For the first answer to a question, output exactly this format:
+If the question is unclear and you cannot tell what they want, and turning pages does not help (or there is no page to turn to), do not guess. Write one short question on its own line, starting with "Ask:", for example "Ask: do you want the solution, or should I check your answer?". It disappears once they answer. They will write their answer on the page, ending with a full stop (。), and you will be called again.
+
+For the first answer to a question (not a page-turn request), output exactly this format:
 Topic: one-line transcription of their question, at most 12 words, plain text
 ---
 what goes on the page

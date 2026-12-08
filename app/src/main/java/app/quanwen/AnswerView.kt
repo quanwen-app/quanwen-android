@@ -297,9 +297,16 @@ class AnswerView(
             return
         }
         val turns = JSONArray()
-        for (t in qa.turns) {
+        for ((i, t) in qa.turns.withIndex()) {
+            // 「一同书写」里 AI 要求翻页的那一轮没有回答：后面接着翻页回答了就不显示；没接上（他离开了笔记本）就说一句
+            val asked = t.look.isNotEmpty() && t.state == Turn.STATE_DONE
+            if (asked && i < qa.turns.lastIndex) continue
             turns.put(JSONObject()
-                .put("label", when (t.kind) {
+                .put("label", if (asked) loc.getString(R.string.label_look_pending) else when (t.kind) {
+                    Turn.KIND_LOOK -> qa.lookedPages(i).let { p ->
+                        if (p.isEmpty()) loc.getString(R.string.label_look_none)
+                        else loc.getString(R.string.label_look, p.joinToString(loc.getString(R.string.list_sep)))
+                    }
                     Turn.KIND_MORE -> loc.getString(R.string.label_more)
                     Turn.KIND_REVEAL -> loc.getString(R.string.label_reveal)
                     Turn.KIND_ASK -> if (t.imagePath.isNotBlank() && t.question.isBlank()) loc.getString(R.string.label_ask_hand)

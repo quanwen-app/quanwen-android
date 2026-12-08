@@ -264,4 +264,14 @@
     <string name="test_err_money">余额不足：%1$s</string>
     <string name="test_err">连接失败：%1$s</string>
     <string name="voice_need_openai">语音转文字要用 OpenAI 的密钥。现在用的是别家：可以在「AI 服务」里另外填一个 OpenAI 密钥，或者用书写板、打字追问。</string>
+    <!-- 一同书写：等 AI、翻页（第 20 版） -->
+    <string name="write_thinking">AI 正在思考…</string>
+    <string name="write_looking_prev">AI 在翻看上一页…</string>
+    <string name="write_looking_next">AI 在翻看下一页…</string>
+    <string name="label_look">翻看了第 %1$s 页</string>
+    <string name="label_look_none">没有别的页可翻</string>
+    <string name="write_look_failed">翻页没发出去</string>
+    <string name="label_look_pending">AI 想翻页看看，但笔记本关了，没有接着回答</string>
+    <string name="list_sep">、</string>
+    <string name="write_look_too_many">AI 一直要求翻页，已经停下</string>
 </resources>

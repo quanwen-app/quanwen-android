@@ -24,6 +24,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
@@ -106,6 +107,7 @@ class NoteActivity : Activity() {
         layer = FrameLayout(this)
         layer.addView(canvas, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(layer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        busyPill()
         setContentView(root)
         Engine.addListener(onQaChanged)
         refreshButtons()
@@ -413,6 +415,29 @@ class NoteActivity : Activity() {
     }
 
     // ---------- 工具栏 ----------
+
+    /** 「一同书写」写了问号以后，纸上还没出字的这段时间，右上角显示一个转圈的「AI 正在思考…」。 */
+    private fun busyPill() {
+        val text = TextView(this).apply { textSize = 13f; setTextColor(Colors.INK); setPadding(dpi(8f), 0, 0, 0) }
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpi(12f), dpi(7f), dpi(14f), dpi(7f))
+            background = rounded(0xF7FFFFFF.toInt(), dp(18f), 0x1F000000, dpi(1f))
+            elevation = dp(12f)   // 比顶上的提示卡（8dp）高，不会被它盖住
+            visibility = View.GONE
+        }
+        pill.addView(ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(AiInk.INK)
+        }, LinearLayout.LayoutParams(dpi(18f), dpi(18f)))
+        pill.addView(text)
+        layer.addView(pill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END).apply { topMargin = dpi(10f); rightMargin = dpi(12f) })
+        write.onBusy = { msg ->
+            if (msg == null) pill.visibility = View.GONE
+            else { text.text = msg; pill.visibility = View.VISIBLE; pill.bringToFront() }
+        }
+    }
 
     private fun toolbar(): View {
         val bar = LinearLayout(this).apply {

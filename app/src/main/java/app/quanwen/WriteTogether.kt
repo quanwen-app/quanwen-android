@@ -389,6 +389,86 @@ class InkWriter(
 }
 
 /**
+ * 「一同书写」里 AI 要求翻页：回复的正文只有一行「【看上一页】」或「【看下一页】」
+ * （英文是 [look: previous page] / [look: next page]），App 把那一页发过去，它看了再答。
+ * 模型有时会在前面加题目行和分隔线、在后面加一句说明，或者换个说法（翻上一页、看前一页），都要认出来，免得把这行字写到纸上。
+ */
+object PageLook {
+    const val NONE = 0
+    /** 还在收，看不出是不是翻页请求：先别往纸上写。 */
+    const val MAYBE = 1
+    const val PREV = 2
+    const val NEXT = 3
+
+    private const val OPEN = "【[〔(（<《「『"
+    private const val CLOSE = "】]〕)）>》」』"
+    /** 第一次回答开头的「题目：」「类型：」行。 */
+    private val HEAD = Regex("^(题目|类型|topic|type)\\s*[:：]", RegexOption.IGNORE_CASE)
+    private val ZH_PREV = Regex("^请?(看|看看|翻|翻看|翻到|回看|查看)?(一下)?(上|前)一?页$")
+    private val ZH_NEXT = Regex("^请?(看|看看|翻|翻看|翻到|查看)?(一下)?(下|后)一?页$")
+    private val EN_PREV = Regex("^(look|turn|go|see|view|check)?(to|at|back|backto)?(the)?(previous|prev|preceding|earlier)(page)?$")
+    private val EN_NEXT = Regex("^(look|turn|go|see|view|check)?(to|at)?(the)?(next|following)(page)?$")
+    /** 流式收到一半时，正文开头是这些的前半截就先等等。 */
+    private val CANON = listOf("看上一页", "看下一页", "翻上一页", "翻下一页", "翻看上一页", "翻看下一页", "看前一页", "看后一页",
+        "上一页", "下一页", "往前翻", "往后翻", "lookpreviouspage", "looknextpage", "lookatthepreviouspage", "lookatthenextpage",
+        "turntothepreviouspage", "turntothenextpage", "previouspage", "nextpage")
+
+    private fun squash(s: String) = s.lowercase().filterNot { it.isWhitespace() || it in ":：,，.。!！-—_*`'\"" }
+
+    private fun phrase(s: String): Int {
+        val z = squash(s)
+        return when {
+            z == "往前翻" || z == "向前翻" || ZH_PREV.matches(z) || EN_PREV.matches(z) -> PREV
+            z == "往后翻" || z == "向后翻" || ZH_NEXT.matches(z) || EN_NEXT.matches(z) -> NEXT
+            else -> NONE
+        }
+    }
+
+    /** 一行是不是翻页标记：带括号的看括号里那句（同一行后面跟的说明不算）；不带括号的，整行就得是这句话。 */
+    private fun kind(line: String): Int {
+        val t = line.trim()
+        if (t.isEmpty()) return NONE
+        if (t[0] in OPEN) {
+            val end = t.indexOfFirst { it in CLOSE }
+            if (end > 0) return phrase(t.substring(1, end))
+        }
+        return phrase(t)
+    }
+
+    /** 还在收的一行会不会是翻页标记的前半截。 */
+    private fun partial(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty()) return true
+        if (t[0] in OPEN) return t.none { it in CLOSE } && t.length <= 40
+        if (t.length > 24) return false
+        val z = squash(t)
+        return CANON.any { it.startsWith(z) }
+    }
+
+    /** 回复的正文：去掉第一次回答开头的题目行、类型行和分隔线，按行，不要空行。 */
+    private fun body(raw: String): List<String> {
+        val lines = raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        var i = 0
+        while (i < lines.size && HEAD.containsMatchIn(lines[i])) i++
+        if (i < lines.size && lines[i] == "---") i++
+        return lines.subList(i, lines.size)
+    }
+
+    /**
+     * 这条回复是不是翻页请求：[PREV]、[NEXT]；还在收、看不出来是 [MAYBE]；不是就 [NONE]。
+     * 正文第一行是翻页标记就算翻页请求，后面跟的说明不要（不写到纸上）。
+     */
+    fun parse(raw: String, finished: Boolean): Int {
+        val b = body(raw)
+        if (b.isEmpty()) return if (finished) NONE else MAYBE
+        val k = kind(b[0])
+        if (k != NONE) return if (finished) k else MAYBE
+        if (finished || b.size > 1) return NONE
+        return if (partial(b[0])) MAYBE else NONE
+    }
+}
+
+/**
  * 「一同书写」的总调度：收到新写完的一笔 → 认问号、句号 → 停笔一会儿 → 发给 AI → 把回答写到纸上；
  * AI 问他的时候，记着这个询问（存在笔记本目录的 write.json 里，下次打开还在），等他写完以句号结尾的回答。
  */
@@ -402,14 +482,29 @@ class WriteTogether(
     var enabled = prefs.writeTogether
         set(v) { field = v; prefs.writeTogether = v; if (!v) cancelTrigger() }
 
+    /** 等 AI 的时候右上角显示的提示：null 收起，否则显示这句话。 */
+    var onBusy: ((String?) -> Unit)? = null
+    private var busyShown: String? = null
+
     private val main = Handler(Looper.getMainLooper())
     /** 分界：这一笔（序号）以前写的不算下一个问题。 */
     private var boundary = 0L
     private var trigger: Runnable? = null
-    private class Job(val qa: Qa, val turn: Int, val writer: InkWriter, val plan: InkPlan) { var failed = false }
+    /** up / down：AI 再要往前、往后翻时，从哪一页找起（页序号）。 */
+    private class Job(val qa: Qa, var turn: Int, val writer: InkWriter, val plan: InkPlan, var up: Int, var down: Int) {
+        var failed = false
+        /** 正在把它要的那一页发过去（[PageLook.PREV] / [PageLook.NEXT]），0 = 没有。 */
+        var looking = 0
+        /** 上一次翻的方向，提示里显示「在看上一页」用。 */
+        var lastLook = 0
+        var looks = 0
+        /** 纸上已经开始出字了。 */
+        var wrote = false
+    }
     private val jobs = ArrayList<Job>()
     /** AI 问了他一句，等他回答。 */
-    private class Pending(val qa: Qa, val plan: InkPlan, val askGroup: String)
+    /** up / down / looks：这道题翻页的进度，他回答以后 AI 再要翻页时接着用（已经看过的页不再发，次数接着算）。 */
+    private class Pending(val qa: Qa, val plan: InkPlan, val askGroup: String, val up: Int, val down: Int, val looks: Int)
     private var pending: Pending? = null
 
     private val listener: (Qa, Boolean) -> Unit = { qa, _ -> onQa(qa) }
@@ -424,6 +519,7 @@ class WriteTogether(
         cancelTrigger()
         for (j in jobs) j.writer.stop()
         jobs.clear()
+        updateBusy()
     }
 
     /** 笔落下了：他还在接着写，先别发。 */
@@ -474,8 +570,13 @@ class WriteTogether(
         val k = w / NotePaper.PAGE_W
         val pageBmp = canvas.renderPage(pi, w)
         val prev = if (pi > 0 && region.top < NotePaper.PAGE_H * 0.35f) canvas.renderPage(pi - 1, w) else null
-        val qa = Engine.askWrite(pageBmp, scaled(region, k), prev, book.title, Prompts.writeLayout(prefs.lang, plan.firstChars(), plan.lineChars()))
-        start(qa, 0, plan)
+        // AI 需要的时候可以自己要求翻页：告诉它这是第几页、往哪还有写过的页
+        val up = if (prev != null) pi - 2 else pi - 1
+        val down = pi + 1
+        val nav = Prompts.writeNav(prefs.lang, pi + 1, prev != null, nextWritten(up, -1) >= 0, nextWritten(down, 1) >= 0)
+        val qa = Engine.askWrite(pageBmp, scaled(region, k), prev, book.title,
+            Prompts.writeLayout(prefs.lang, plan.firstChars(), plan.lineChars()), nav)
+        start(qa, 0, plan, up, down)
     }
 
     /** 他回答了 AI 的询问（以句号结尾）：询问化成粒子飘散，把他的回答发给 AI，重新写在原来问题的后面。 */
@@ -492,42 +593,121 @@ class WriteTogether(
         val w = ImageUtil.PAGE_MAX
         val pageBmp = canvas.renderPage(pi, w)
         val hint = Prompts.writeLayout(prefs.lang, p.plan.firstChars(), p.plan.lineChars())
-        if (!Engine.clarifyWrite(p.qa, pageBmp, scaled(region, w / NotePaper.PAGE_W), hint)) { pageBmp.recycle(); return }
-        start(p.qa, p.qa.turns.lastIndex, p.plan)
+        // 接着这道题翻页的进度；他回答写在了别的页上（AI 的询问换页了），那一页这次已经发过去，不用再翻到它
+        val up = if (pi < p.plan.page) min(p.up, pi - 1) else p.up
+        val down = if (pi > p.plan.page) max(p.down, pi + 1) else p.down
+        val nav = Prompts.writeNav(prefs.lang, pi + 1, false, nextWritten(up, -1) >= 0, nextWritten(down, 1) >= 0)
+        if (!Engine.clarifyWrite(p.qa, pageBmp, scaled(region, w / NotePaper.PAGE_W), hint, nav)) { pageBmp.recycle(); return }
+        start(p.qa, p.qa.turns.lastIndex, p.plan, up, down, p.looks)
     }
 
-    private fun start(qa: Qa, turn: Int, plan: InkPlan) {
+    private fun start(qa: Qa, turn: Int, plan: InkPlan, up: Int = plan.page - 1, down: Int = plan.page + 1, looks: Int = 0) {
         val group = qa.id + ":" + turn
         var job: Job? = null
         val writer = InkWriter(canvas, plan, group, "$group:ask", prefs.aiHand) { w -> job?.let { finishJob(it, w) } }
-        job = Job(qa, turn, writer, plan)
+        job = Job(qa, turn, writer, plan, up, down).also { it.looks = looks }
         jobs.add(job)
         onQa(qa)
     }
 
     private fun finishJob(job: Job, w: InkWriter) {
         jobs.remove(job)
+        updateBusy()
         if (w.hasAsk) {
             pending?.let { if (it.askGroup != w.askGroup) canvas.dissolveGroup(it.askGroup) }
-            pending = Pending(job.qa, job.plan, w.askGroup)
+            pending = Pending(job.qa, job.plan, w.askGroup, job.up, job.down, job.looks)
             savePending()
         }
     }
 
     private fun onQa(qa: Qa) {
         for (j in jobs.toList()) {
-            if (j.qa !== qa) continue
+            if (j.qa !== qa || j.looking != 0 || j.failed) continue
             val t = qa.turns.getOrNull(j.turn) ?: continue
             if (t.state == Turn.STATE_ERROR) {
-                if (j.failed) continue
                 j.failed = true
                 say(ctx.getString(R.string.write_failed, t.error ?: ""))
                 j.writer.feed("", true)
                 continue
             }
             val done = t.state == Turn.STATE_DONE
-            inkText(t.raw, done)?.let { j.writer.feed(it, done) }
+            when (val look = PageLook.parse(t.raw, done)) {
+                PageLook.MAYBE -> continue
+                PageLook.PREV, PageLook.NEXT -> {
+                    // AI 要翻页：把那一页发过去（排到下一轮再做，免得在 Engine 通知的半中间又发请求）
+                    if (done) { j.looking = look; main.post { turnPage(j) } }
+                    continue
+                }
+            }
+            inkText(t.raw, done)?.let {
+                if (it.isNotEmpty()) j.wrote = true
+                j.writer.feed(it, done)
+            }
         }
+        updateBusy()
+    }
+
+    /** AI 要求翻页：找到那个方向上最近的写过东西的页，渲染出来发给它；没有页可翻（或翻够了）也告诉它，让它直接答。 */
+    private fun turnPage(j: Job) {
+        if (j !in jobs) return
+        val prev = j.looking == PageLook.PREV
+        j.looks++
+        if (j.looks > MAX_LOOKS + 1) {
+            // 已经告诉过它不能再翻了，它还要翻：不再发请求，免得纸上一直不出字、一直转圈、一直扣费
+            j.looking = 0
+            j.failed = true
+            say(ctx.getString(R.string.write_failed, ctx.getString(R.string.write_look_too_many)))
+            j.writer.feed("", true)
+            updateBusy()
+            return
+        }
+        val target = when {
+            j.looks > MAX_LOOKS -> -1
+            prev -> nextWritten(j.up, -1)
+            else -> nextWritten(j.down, 1)
+        }
+        if (target >= 0) { if (prev) j.up = target - 1 else j.down = target + 1 }
+        val canPrev = nextWritten(j.up, -1) >= 0
+        val canNext = nextWritten(j.down, 1) >= 0
+        val canMore = j.looks < MAX_LOOKS && (canPrev || canNext)
+        val bmp = if (target >= 0) canvas.renderPage(target, ImageUtil.PAGE_MAX) else null
+        val layout = Prompts.writeLayout(prefs.lang, j.plan.firstChars(), j.plan.lineChars())
+        j.lastLook = if (target >= 0) j.looking else 0
+        val idx = Engine.lookWrite(j.qa, bmp, prev, target + 1, canMore, canPrev, canNext, layout)
+        j.looking = 0
+        if (idx < 0) {
+            j.failed = true
+            say(ctx.getString(R.string.write_failed, ctx.getString(R.string.write_look_failed)))
+            j.writer.feed("", true)
+            updateBusy()
+        } else {
+            j.turn = idx
+            onQa(j.qa)
+        }
+    }
+
+    private fun written(i: Int) = canvas.notePage(i)?.let { it.strokes.isNotEmpty() || it.images.isNotEmpty() || it.glyphs.isNotEmpty() } == true
+
+    /** 从第 from 页起往 step 方向找第一页写过东西的，找不到返回 -1。 */
+    private fun nextWritten(from: Int, step: Int): Int {
+        var i = from
+        while (i in 0 until canvas.pageCount()) {
+            if (written(i)) return i
+            i += step
+        }
+        return -1
+    }
+
+    /** 右上角的「AI 正在思考」：有问题发出去了、纸上还没出字时显示。 */
+    private fun updateBusy() {
+        val waiting = jobs.firstOrNull { !it.failed && !it.wrote }
+        val msg = when {
+            waiting == null -> null
+            waiting.looking == PageLook.PREV || waiting.lastLook == PageLook.PREV -> ctx.getString(R.string.write_looking_prev)
+            waiting.looking == PageLook.NEXT || waiting.lastLook == PageLook.NEXT -> ctx.getString(R.string.write_looking_next)
+            else -> ctx.getString(R.string.write_thinking)
+        }
+        if (msg != busyShown) { busyShown = msg; onBusy?.invoke(msg) }
     }
 
     // ---------- 记住等他回答的询问 ----------
@@ -536,7 +716,8 @@ class WriteTogether(
         val p = pending
         val pageId = p?.let { canvas.notePage(it.plan.page)?.id }
         NoteStore.saveText(book, PENDING_FILE, if (p == null || pageId == null) null else
-            JSONObject().put("qa", p.qa.id).put("ask", p.askGroup).put("plan", p.plan.toJson(pageId)).toString())
+            JSONObject().put("qa", p.qa.id).put("ask", p.askGroup).put("plan", p.plan.toJson(pageId))
+                .put("up", p.up).put("down", p.down).put("looks", p.looks).toString())
     }
 
     private fun restorePending() {
@@ -550,7 +731,7 @@ class WriteTogether(
             if (pi < 0) return
             val ask = o.getString("ask")
             if (canvas.notePage(pi)?.glyphs?.none { it.group == ask } != false) return   // 询问已经被擦掉了
-            pending = Pending(qa, InkPlan.fromJson(po, pi), ask)
+            pending = Pending(qa, InkPlan.fromJson(po, pi), ask, o.optInt("up", pi - 1), o.optInt("down", pi + 1), o.optInt("looks", 0))
         } catch (_: Exception) { }
     }
 
@@ -565,6 +746,8 @@ class WriteTogether(
     companion object {
         /** 写完问号（或句号）停笔这么久才发：他可能还要接着写。 */
         const val TRIGGER_MS = 900L
+        /** 一个问题 AI 最多翻几次页。 */
+        const val MAX_LOOKS = 3
         private const val PENDING_FILE = "write.json"
 
         /**

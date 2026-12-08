@@ -5,9 +5,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** 一道圈出的题里的一轮回答：第一次回答、再提示、揭晓。 */
+/** 一道圈出的题里的一轮回答：第一次回答、再提示、揭晓、追问；「一同书写」里还有翻页（KIND_LOOK）。 */
 class Turn(
-    val kind: String,                 // KIND_FIRST / KIND_MORE / KIND_REVEAL / KIND_ASK
+    val kind: String,                 // KIND_FIRST / KIND_MORE / KIND_REVEAL / KIND_ASK / KIND_LOOK
     val question: String = "",        // KIND_ASK：用户追问的文字（语音转写或打字）
     val imagePath: String = "",       // KIND_ASK：手写追问的字迹图（App 私有目录里的文件）
     var text: String = "",            // 显示给用户的回答正文
@@ -21,16 +21,24 @@ class Turn(
     var images: List<String> = emptyList(),
     /** 这一轮是哪一家回答的（[Provider.id]）。OpenAI 的 response id 只有同一家才接得上。 */
     var via: String = "",
+    /** 「一同书写」：这一轮 AI 没回答，而是要求翻页（[LOOK_PREV] / [LOOK_NEXT]）；空 = 普通回答。 */
+    var look: String = "",
+    /** KIND_LOOK：这一轮发给 AI 的是笔记本的第几页（从 1 数）；0 = 没有页可发。 */
+    val page: Int = 0,
 ) {
     fun toJson() = JSONObject().put("kind", kind).put("question", question).put("imagePath", imagePath).put("text", text).put("raw", raw)
         .put("responseId", responseId ?: "").put("state", if (state == STATE_DONE) STATE_DONE else STATE_ERROR)
-        .put("error", error ?: "").put("prompt", prompt).put("images", JSONArray(images)).put("via", via)
+        .put("error", error ?: "").put("prompt", prompt).put("images", JSONArray(images)).put("via", via).put("look", look).put("page", page)
 
     companion object {
         const val KIND_FIRST = "first"
         const val KIND_MORE = "more"
         const val KIND_REVEAL = "reveal"
         const val KIND_ASK = "ask"
+        /** 「一同书写」：AI 要求翻页，App 把那一页发过去，它接着回答。 */
+        const val KIND_LOOK = "look"
+        const val LOOK_PREV = "prev"
+        const val LOOK_NEXT = "next"
         const val STATE_LOADING = 0
         const val STATE_STREAMING = 1
         const val STATE_DONE = 2
@@ -48,6 +56,8 @@ class Turn(
             prompt = o.optString("prompt"),
             images = o.optJSONArray("images")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
             via = o.optString("via"),
+            look = o.optString("look"),
+            page = o.optInt("page"),
         )
     }
 }
@@ -74,8 +84,11 @@ class Qa(
     /** 第一轮发给模型的文字（图片在 [QaStore] 的文件里）。追问时如果要把对话重发一遍就用它。 */
     var firstText: String = ""
 
-    /** 有成功的回答，可以接着追问。 */
-    val canFollow: Boolean get() = turns.firstOrNull()?.state == Turn.STATE_DONE
+    /** 有成功的回答，可以接着追问（「一同书写」里只要求了翻页、没回答的不算）。 */
+    val canFollow: Boolean get() = turns.firstOrNull()?.state == Turn.STATE_DONE && turns.any { it.state == Turn.STATE_DONE && it.look.isEmpty() }
+
+    /** 「一同书写」：到第 upTo 轮为止，AI 翻看过的页（页码，从 1 数）。 */
+    fun lookedPages(upTo: Int): List<Int> = turns.take(upTo + 1).filter { it.kind == Turn.KIND_LOOK && it.page > 0 }.map { it.page }.distinct()
 
     fun toJson(): JSONObject {
         val arr = JSONArray(); turns.forEach { arr.put(it.toJson()) }
@@ -116,6 +129,7 @@ class Qa(
 class QaStore(context: Context) {
     private val dir = File(context.filesDir, "qa").apply { mkdirs() }
     private val prefs = Prefs(context)
+    private val askSeq = java.util.concurrent.atomic.AtomicInteger()
     val list: MutableList<Qa> = loadAll()
 
     private fun loadAll(): MutableList<Qa> {
@@ -174,7 +188,7 @@ class QaStore(context: Context) {
     fun historyText(qa: Qa): String {
         val prev = session(qa).filter { it.time < qa.time }.takeLast(6)
         return prev.mapIndexed { i, p ->
-            val answer = p.turns.filter { it.state == Turn.STATE_DONE }.joinToString(" / ") { it.text.replace("\n", " ") }
+            val answer = p.turns.filter { it.state == Turn.STATE_DONE && it.text.isNotBlank() }.joinToString(" / ") { it.text.replace("\n", " ") }
             "${i + 1}. [${p.type}] ${p.title} → ${answer.take(220)}"
         }.joinToString("\n")
     }
@@ -192,7 +206,8 @@ class QaStore(context: Context) {
 
     /** 手写追问的字迹图。 */
     fun saveAskImage(qa: Qa, jpeg: ByteArray): String {
-        val f = File(dir, "${qa.id}_ask_${System.currentTimeMillis()}.jpg")
+        // 同一轮可能连着存两张（整页、放大图），只用毫秒会重名互相覆盖，加个序号
+        val f = File(dir, "${qa.id}_ask_${System.currentTimeMillis()}_${askSeq.incrementAndGet()}.jpg")
         f.writeBytes(jpeg)
         return f.absolutePath
     }

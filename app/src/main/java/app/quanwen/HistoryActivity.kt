@@ -91,7 +91,7 @@ class HistoryActivity : Activity() {
             })
             box.addView(head)
             box.addView(TextView(this@HistoryActivity).apply {
-                text = plainMath(qa.title.ifBlank { qa.turns.firstOrNull()?.text?.take(60) ?: "" })
+                text = plainMath(qa.title.ifBlank { qa.turns.firstOrNull { it.text.isNotBlank() }?.text?.take(60) ?: "" })
                 textSize = 15f; setTextColor(Colors.INK); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dpi(4f), 0, 0)
             })
@@ -121,9 +121,16 @@ class DetailActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 val turns = JSONArray()
                 qa.turns.forEachIndexed { i, t ->
+                    // AI 要求翻页的那一轮没有回答：后面接着翻页回答了就不显示，没接上就说一句
+                    val asked = t.look.isNotEmpty() && t.state == Turn.STATE_DONE
+                    if (asked && i < qa.turns.lastIndex) return@forEachIndexed
                     val showMark = i == 0 && mark != null
                     turns.put(JSONObject()
-                        .put("label", when (t.kind) {
+                        .put("label", if (asked) getString(R.string.label_look_pending) else when (t.kind) {
+                            Turn.KIND_LOOK -> qa.lookedPages(i).let { p ->
+                                if (p.isEmpty()) getString(R.string.label_look_none)
+                                else getString(R.string.label_look, p.joinToString(getString(R.string.list_sep)))
+                            }
                             Turn.KIND_MORE -> getString(R.string.label_more)
                             Turn.KIND_REVEAL -> getString(R.string.label_reveal)
                             Turn.KIND_ASK -> if (t.imagePath.isNotBlank() && t.question.isBlank()) getString(R.string.label_ask_hand)
